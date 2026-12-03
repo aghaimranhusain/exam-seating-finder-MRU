@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Exam Seating Finder</title>
+  <style>
+    :root { --primary: #1F4E79; --accent: #2E75B6; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: linear-gradient(160deg, #e8f4fd 0%, #f5f9fc 100%);
+      min-height: 100vh; color: #222; padding: 1rem;
+    }
+    .container { max-width: 520px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 1rem; padding-top: 0.5rem; }
+    header h1 { font-size: 1.55rem; color: var(--primary); font-weight: 700; }
+    #dateLine { margin-top: 0.5rem; line-height: 1.6; }
+    .chip {
+      display: inline-block; background: #dcebf7; color: #1a5276; border-radius: 999px;
+      padding: 0.25rem 0.75rem; margin: 0.2rem; font-size: 0.85rem; font-weight: 600;
+    }
+    .chip.today { background: #1e8449; color: #fff; }
+    .card {
+      background: #fff; border-radius: 16px; padding: 1.3rem;
+      box-shadow: 0 8px 24px rgba(31, 78, 121, 0.12); margin-bottom: 1rem;
+    }
+    label {
+      display: block; font-size: 0.78rem; font-weight: 600; color: #555;
+      margin-bottom: 0.35rem; text-transform: uppercase; letter-spacing: 0.4px;
+    }
+    select, input[type="text"] {
+      width: 100%; padding: 0.85rem 1rem; font-size: 1.05rem;
+      border: 2px solid #d0e3f0; border-radius: 10px; outline: none;
+      margin-bottom: 0.9rem; background: #fff;
+    }
+    select:focus, input[type="text"]:focus { border-color: var(--accent); }
+    input.error { border-color: #e74c3c !important; background: #fff5f5; }
+    button {
+      width: 100%; padding: 0.95rem; font-size: 1.05rem; font-weight: 600;
+      background: var(--accent); color: #fff; border: none; border-radius: 10px; cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button:not(:disabled):active { transform: scale(0.98); }
+    .msg { border-radius: 10px; padding: 0.9rem 1rem; margin-top: 0.9rem; font-size: 0.95rem; line-height: 1.5; white-space: pre-line; }
+    .msg.err { background: #fdecea; color: #c0392b; border: 2px solid #e74c3c; }
+    .msg.warn { background: #fff8e1; color: #7d6608; border: 2px solid #f1c40f; }
+    .msg.info { background: #eaf4fb; color: #1a5276; border: 2px solid #aed6f1; }
+    .entry { border: 2px solid #d0e3f0; border-radius: 12px; padding: 1rem; margin-top: 0.9rem; }
+    .entry .when { font-size: 0.78rem; color: #2874a6; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; }
+    .entry .seat { font-size: 1.6rem; font-weight: 700; color: var(--primary); margin: 0.35rem 0 0.15rem; }
+    .entry .room { font-size: 1.1rem; font-weight: 600; color: #1a5276; }
+    .entry .hint { font-size: 0.95rem; color: #1e8449; font-weight: 500; margin-top: 0.5rem; }
+    .entry .meta { font-size: 0.9rem; color: #555; margin-top: 0.6rem; line-height: 1.5; }
+    .manual { margin-top: 0.9rem; }
+    .manual input { font-size: 0.95rem; }
+    .status { text-align: center; font-size: 0.78rem; color: #888; margin-top: 0.7rem; line-height: 1.5; }
+    footer { text-align: center; margin-top: 1.5rem; font-size: 0.75rem; color: #aaa; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Exam Seating Finder</h1>
+      <div id="dateLine">Loading exam dates…</div>
+    </header>
+
+    <div class="card">
+      <label for="session">Select Exam / Session</label>
+      <select id="session" disabled>
+        <option value="ALL">All exams</option>
+      </select>
+
+      <label for="roll">Your Roll Number</label>
+      <input type="text" id="roll" placeholder="e.g. 2K24LWUN01035" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+      <button id="searchBtn" disabled>Find My Seat</button>
+
+      <div id="loadError" class="msg err hidden"></div>
+
+      <div id="manual" class="manual hidden">
+        <label for="fileInput">Could not open the seating file automatically. Choose the Excel file here:</label>
+        <input type="file" id="fileInput" accept=".xlsx,.xls" />
+      </div>
+
+      <div id="output"></div>
+    </div>
+
+    <div class="status" id="status"></div>
+    <footer>Data is read from the seating file kept in this website's folder</footer>
+  </div>
+
+  <!-- SheetJS: reads the Excel file in the browser -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+  <script>
+    // ============================================================
+    // The only setting to care about. Upload the daily Excel to the
+    // repository with THIS file name (overwrite the old one), or
+    // change this name here once if you prefer a different name.
+    // ============================================================
+    const DATA_FILE = "Exam_Seating_Dec2026.xlsx";
+
+    const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+    const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+
+    let entries = [];          // every seat row from every tab
+    let byRoll = new Map();    // roll key -> [entries]
+    let skippedTabs = [];      // tabs that did not have the expected columns
+
+    const $ = id => document.getElementById(id);
+
+    // ---------- helpers ----------
+    // Spaces removed, upper case. Also drops leading zeros for all-digit rolls
+    // so "010" matches "10" if Excel stored the number without zeros.
+    function rollKey(value) {
+      let s = String(value ?? "").replace(/\s+/g, "").toUpperCase();
+      if (/^\d+$/.test(s)) s = s.replace(/^0+(?=\d)/, "");
+      return s;
+    }
+
+    function parseDate(v) {
+      if (v instanceof Date && !isNaN(v)) return { y: v.getFullYear(), m: v.getMonth() + 1, d: v.getDate() };
+      if (typeof v === "number" && typeof XLSX !== "undefined") {
+        const p = XLSX.SSF.parse_date_code(v);
+        if (p) return { y: p.y, m: p.m, d: p.d };
+      }
+      const s = String(v ?? "").trim();
+      let m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);   // 04/12/2026
+      if (m) return { y: +m[3], m: +m[2], d: +m[1] };
+      m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);                       // 2026-12-04
+      if (m) return { y: +m[1], m: +m[2], d: +m[3] };
+      return null;
+    }
+
+    function dateKey(p) {
+      return p ? `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}` : "unknown";
+    }
+
+    function fmtDate(p) {
+      const weekday = DAYS[new Date(p.y, p.m - 1, p.d).getDay()];
+      return `${weekday}, ${p.d} ${MONTHS[p.m - 1]} ${p.y}`;
+    }
+
+    function todayKey() {
+      const t = new Date();
+      return dateKey({ y: t.getFullYear(), m: t.getMonth() + 1, d: t.getDate() });
+    }
+
+    // ---------- reading the Excel ----------
+    function readWorkbook(data) {
+      if (typeof XLSX === "undefined") {
+        throw new Error("The spreadsheet reader could not load. Check your internet connection and refresh the page.");
+      }
+      const wb = XLSX.read(data, { type: "array", cellDates: true });
+      entries = [];
+      skippedTabs = [];
+
+      for (const tab of wb.SheetNames) {
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[tab], { defval: "", raw: true });
+        if (!rows.length) continue;
+
+        // Map headers loosely: "Roll Number" -> "rollnumber"
+        const sample = Object.keys(rows[0]).map(k => k.toLowerCase().replace(/\s+/g, ""));
+        if (!sample.includes("rollnumber")) { skippedTabs.push(tab); continue; }
+
+        for (const raw of rows) {
+          const r = {};
+          for (const k of Object.keys(raw)) r[k.toLowerCase().replace(/\s+/g, "")] = raw[k];
+
+          const rollShown = String(r.rollnumber ?? "").trim();
+          const key = rollKey(rollShown);
+          if (!key || key === "ROLLNUMBER") continue;   // blank or repeated header
+
+          const date = parseDate(r.date);
+          entries.push({
+            tab,
+            roll: rollShown,
+            key,
+            room: String(r.room ?? "").trim() || "—",
+            block: String(r.block ?? "").trim(),
+            col: r.column ?? "",
+            row: r.row ?? "",
+            program: String(r.program ?? "").trim(),
+            date,
+            dateKey: dateKey(date),
+            session: String(r.session ?? "").trim() || "Session not specified"
+          });
+        }
+      }
+
+      byRoll = new Map();
+      for (const e of entries) {
+        if (!byRoll.has(e.key)) byRoll.set(e.key, []);
+        byRoll.get(e.key).push(e);
+      }
+    }
+
+    // ---------- page content ----------
+    function renderDates() {
+      const line = $("dateLine");
+      line.innerHTML = "";
+      const dates = [...new Set(entries.map(e => e.dateKey))].sort();
+      if (!dates.length) { line.textContent = "No exam dates found in the seating file"; return; }
+
+      const today = todayKey();
+      for (const dk of dates) {
+        const sample = entries.find(e => e.dateKey === dk);
+        const sessionCount = new Set(entries.filter(e => e.dateKey === dk).map(e => e.session)).size;
+        const chip = document.createElement("span");
+        chip.className = "chip" + (dk === today ? " today" : "");
+        const label = sample.date ? fmtDate(sample.date) : "Date not set";
+        chip.textContent = (dk === today ? "Today: " : "") + label + " · " + sessionCount + (sessionCount > 1 ? " sessions" : " session");
+        line.appendChild(chip);
+      }
+    }
+
+    function fillSessions() {
+      const select = $("session");
+      select.innerHTML = "";
+      select.add(new Option("All exams", "ALL"));
+
+      const seen = new Map();
+      for (const e of entries) {
+        const k = e.dateKey + "|" + e.session;
+        if (!seen.has(k)) seen.set(k, e);
+      }
+      const list = [...seen.values()].sort((a, b) =>
+        a.dateKey.localeCompare(b.dateKey) || a.session.localeCompare(b.session));
+
+      for (const e of list) {
+        const label = (e.date ? fmtDate(e.date) : "Date not set") + " — " + e.session;
+        select.add(new Option(label, e.dateKey + "|" + e.session));
+      }
+      select.disabled = false;
+    }
+
+    function setStatus(modified) {
+      const tabs = new Set(entries.map(e => e.tab)).size;
+      let text = `${entries.length} seat entries from ${tabs} tab${tabs === 1 ? "" : "s"}`;
+      if (modified) {
+        const d = new Date(modified);
+        if (!isNaN(d)) text += ` • File updated ${d.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}`;
+      }
+      if (skippedTabs.length) text += ` • Skipped (no "Roll Number" column): ${skippedTabs.join(", ")}`;
+      $("status").textContent = text;
+    }
+
+    function note(type, text) {
+      const d = document.createElement("div");
+      d.className = "msg " + type;
+      d.textContent = text;
+      $("output").appendChild(d);
+    }
+
+    function seatCard(e, tag) {
+      const box = document.createElement("div");
+      box.className = "entry";
+
+      const when = document.createElement("div");
+      when.className = "when";
+      when.textContent = [tag, e.date ? fmtDate(e.date) : "Date not set", e.session].filter(Boolean).join(" • ");
+
+      const seat = document.createElement("div");
+      seat.className = "seat";
+      const hasSeat = e.col !== "" && e.row !== "";
+      seat.textContent = hasSeat ? `Column ${e.col} • Row ${e.row}` : "Seat not specified";
+
+      const room = document.createElement("div");
+      room.className = "room";
+      room.textContent = `Room ${e.room}` + (e.block ? ` (${e.block})` : "");
+
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.textContent = "📍 Go to " + e.room + (e.block ? " (" + e.block + ")" : "") + (hasSeat ? ` → Column ${e.col}, Row ${e.row}` : "");
+
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = (e.program ? "Program / Subject: " + e.program + "\n" : "") + "Roll: " + e.roll;
+      meta.style.whiteSpace = "pre-line";
+
+      box.append(when, seat, room, hint, meta);
+      return box;
+    }
+
+    // ---------- search ----------
+    function search() {
+      const output = $("output");
+      output.innerHTML = "";
+      $("roll").classList.remove("error");
+
+      const key = rollKey($("roll").value);
+      if (!key) { $("roll").classList.add("error"); note("err", "Please type your roll number."); return; }
+
+      const all = byRoll.get(key) || [];
+      if (!all.length) {
+        $("roll").classList.add("error");
+        note("err", `Roll number ${$("roll").value.trim().toUpperCase()} is not in the seating list. Check the number for typing mistakes. If it is still missing, contact the exam cell.`);
+        return;
+      }
+
+      const selected = $("session").value;
+      const matches = selected === "ALL" ? all : all.filter(e => e.dateKey + "|" + e.session === selected);
+
+      if (!matches.length) {
+        const other = [...new Set(all.map(e => (e.date ? fmtDate(e.date) : "Date not set") + " — " + e.session))];
+        note("warn", "Your roll number is listed, but not for the exam you selected. Choose \"All exams\" or another session and search again.\n\nYour listing: " + other.join("; "));
+        return;
+      }
+
+      // Same roll listed twice for the same date and session = conflict in the Excel
+      const perSession = new Map();
+      for (const e of matches) {
+        const k = e.dateKey + "|" + e.session;
+        perSession.set(k, (perSession.get(k) || 0) + 1);
+      }
+      if ([...perSession.values()].some(n => n > 1)) {
+        note("warn", `⚠️ Your roll number appears more than once for the same exam in the seating list. Please check with the exam cell which seat is correct before you go to the exam.`);
+      }
+
+      const counter = new Map();
+      for (const e of matches) {
+        const k = e.dateKey + "|" + e.session;
+        const n = (counter.get(k) || 0) + 1;
+        counter.set(k, n);
+        const tag = perSession.get(k) > 1 ? `Entry ${n} of ${perSession.get(k)}` : "";
+        output.appendChild(seatCard(e, tag));
+      }
+    }
+
+    // ---------- loading ----------
+    function showLoadError(text) {
+      const box = $("loadError");
+      box.textContent = text;
+      box.classList.remove("hidden");
+      $("manual").classList.remove("hidden");
+      $("dateLine").textContent = "Seating list not loaded";
+    }
+
+    function finishLoad(modified) {
+      if (!entries.length) {
+        showLoadError("The seating file opened, but no seat rows were found. Check that the sheets have a 'Roll Number' column.");
+        return;
+      }
+      $("loadError").classList.add("hidden");
+      renderDates();
+      fillSessions();
+      setStatus(modified);
+      $("searchBtn").disabled = false;
+      $("roll").focus();
+    }
+
+    async function loadFromSite() {
+      const res = await fetch(DATA_FILE + "?v=" + Date.now(), { cache: "no-store" });
+      if (!res.ok) throw new Error("missing");
+      const data = await res.arrayBuffer();
+      readWorkbook(data);
+      finishLoad(res.headers.get("Last-Modified"));
+    }
+
+    $("fileInput").addEventListener("change", function () {
+      const file = this.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          readWorkbook(reader.result);
+          finishLoad(null);
+        } catch (err) {
+          showLoadError("This file could not be read. Make sure it is the seating Excel file.");
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    });
+
+    $("searchBtn").addEventListener("click", search);
+    $("roll").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+    $("roll").addEventListener("input", () => { $("roll").classList.remove("error"); });
+    $("session").addEventListener("change", () => { $("output").innerHTML = ""; });
+
+    loadFromSite().catch(err => {
+      if (typeof XLSX === "undefined") {
+        showLoadError("The spreadsheet reader could not load. Check your internet connection and refresh the page.");
+      } else {
+        showLoadError("Could not open the seating file (" + DATA_FILE + "). Make sure it is uploaded to the same folder as this page. If you opened this page directly from your computer, choose the Excel file below.");
+      }
+    });
+  </script>
+</body>
+</html>
